@@ -10,7 +10,7 @@ SOURCE ?=
 LABELS := $(if $(SOURCE),--label org.opencontainers.image.source=$(SOURCE))
 GATE_SPLIT ?= holdout
 
-.PHONY: install lint test validate gate build up version ci publish
+.PHONY: install lint test validate gate build up version ci publish train register
 
 install:
 	python3 -m pip install -r requirements.txt
@@ -27,6 +27,12 @@ validate:
 
 gate:
 	shop-gate --split $(GATE_SPLIT)
+
+train:
+	shop-train
+
+register: train
+	shop-registry register
 
 build:
 	docker build --build-arg MODEL_VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):$(VERSION)-$(GIT_SHA) $(LABELS) .
