@@ -96,8 +96,9 @@ make gate GATE_SPLIT=random
 ### The version
 
 The version lives only in pyproject.toml. `make build`, `make up` and `make publish` read
-it from there and pass it into the image as `MODEL_VERSION`, which the API stores with
-every prediction. To release a new version, see Continuous integration below.
+it from there and pass it into the image as `APP_VERSION`, the version of the code,
+which `/ready` reports. The model has its own version, from the registry (see Tracking
+and the model registry). To release a new version, see Continuous integration below.
 
 ## Continuous integration
 
@@ -126,16 +127,16 @@ To pull an image (if the package is private, first run `docker login ghcr.io` wi
 personal access token (classic) that has the `read:packages` scope):
 
 ```bash
-docker pull ghcr.io/romeybajada/shop-model:0.4.0
+docker pull ghcr.io/romeybajada/shop-model:0.6.0
 ```
 
 ### Releasing a new version
 
-1. Change `version` in pyproject.toml, for example to `0.4.1`.
+1. Change `version` in pyproject.toml, for example to `0.6.1`.
 2. Commit and push to `main`, or merge a pull request into it.
-3. When the run passes, `ghcr.io/romeybajada/shop-model:0.4.1` is published. The image
-   tag, the Docker build argument and the `MODEL_VERSION` the API reports all come from
-   that one line.
+3. When the run passes, `ghcr.io/romeybajada/shop-model:0.6.1` is published. The image
+   tag, the Docker build argument and the `APP_VERSION` the API reports all come from
+   that one line. A new model needs no new release: register it and move the alias.
 
 If the gate or any other check fails, nothing is published.
 
@@ -156,16 +157,117 @@ every price from €1 to €120 (tests/test_ranges.py): the probability stays be
 shop-train
 ```
 
-The model is trained on the training window (see Data) and saved to
-models/model.joblib. Shared settings are in config/config.yaml; settings for your
-machine go in .env, which overrides config.yaml.
+The model is trained on the training window (see Data), scored on the frozen holdout,
+saved to models/model.joblib, and recorded as a run in MLflow (see below). Shared
+settings are in config/config.yaml; settings for your machine go in .env, which
+overrides config.yaml.
+
+To train without recording a run, for example with no MLflow server:
+
+```bash
+MLFLOW_TRACKING_URI=none shop-train
+```
+
+## Tracking and the model registry
+
+Every training run is recorded in MLflow: its parameters, its metrics on the holdout,
+the git commit, and the SHA-256 of the data and the holdout. Models that pass the gate
+can be registered as numbered versions of `shop_model`, and aliases name the version
+production should serve.
+
+### Start MLflow
+
+MLflow runs as a service in compose.yaml, keeping its records in a database called
+`mlflow` in the same Postgres as the predictions, and the saved models in the
+`mlflow-artifacts` volume.
+
+```bash
+docker compose up -d db
+docker compose exec db createdb -U shop mlflow    # once, on a database volume older than Session 6
+docker compose up -d --build
+```
+
+Open http://localhost:5000. On a VirtualBox VM, forward host port 5000 to guest port 5000.
+
+On macOS, the AirPlay Receiver also listens on port 5000, so the mlflow container
+stays `Created` and the browser shows a 403 page. Turn it off in System Settings,
+General, AirDrop & Handoff, AirPlay Receiver.
+
+`MLFLOW_TRACKING_URI` in .env tells `shop-train` and `shop-registry` where MLflow is:
+`http://localhost:5000` from your machine.
+
+### Train and compare
+
+`--train-start` overrides `train_start` in config.yaml for one run:
+
+```bash
+shop-train --train-start none
+shop-train --train-start 2026-06-01
+shop-train --train-start 2026-08-03
+```
+
+Open the `shop_model` experiment in MLflow, tick the runs and choose **Compare**.
+A run that fails the gate is still recorded, with `gate_passed` set to `false`.
+Do not choose a training window by its holdout score: the holdout only says pass or fail.
+
+### Register a model
+
+```bash
+make register
+```
+
+This trains and records a run, then registers it as the next version of `shop_model`,
+but only if:
+
+- the run passed the gate (its `gate_passed` tag is `true`), and
+- the code was committed (its `git_dirty` tag is `false`), so the run can be rebuilt
+  from its commit.
+
+Otherwise `shop-registry` refuses and exits with 1. Commit first, then run
+`make register` again. To register an earlier run, pass its ID:
+`shop-registry register --run-id <run id>`.
+
+### Name versions with aliases
+
+Versions never change; aliases move. `champion` is the version production serves;
+`challenger` is a candidate compared against it.
+
+```bash
+shop-registry alias champion 2
+shop-registry alias challenger 1
+shop-registry show
+```
+
+Expected:
+
+```
+version   1  accuracy 0.758  train_start 2026-06-01  challenger
+version   2  accuracy 0.767  train_start 2026-08-03  champion
+```
+
+Versions and aliases are also under **Models** in MLflow.
+
+| Command | What it does |
+|---|---|
+| `shop-train [--train-start DATE\|none]` | Trains and records a run |
+| `make register` | Trains, then registers that run if it passed the gate and the code was committed |
+| `shop-registry register [--run-id ID]` | Registers the last run trained here, or the one named |
+| `shop-registry alias NAME VERSION` | Points an alias at a version |
+| `shop-registry show` | Lists versions, their gate metric, training window and aliases |
 
 ## Run the API
 
-With the virtual environment active and the model trained (`shop-train`):
+With the virtual environment active and MLflow running, the API serves
+`shop_model@champion` from the registry:
 
 ```bash
 uvicorn shop_model.api:app --host 0.0.0.0 --port 8888
+```
+
+To work offline, without MLflow, serve the local copy `shop-train` saves instead:
+
+```bash
+MODEL_URI=models/model.joblib uvicorn shop_model.api:app --host 0.0.0.0 --port 8888
 ```
 
 In a second terminal, check that it answers:
@@ -175,16 +277,20 @@ curl localhost:8888/health
 curl -X POST localhost:8888/predict -H "Content-Type: application/json" -d '{"price": 20}'
 ```
 
-Expected: `{"status":"ok"}` and `{"price":20.0,"probability_sold":0.975}`.
+Expected: `{"status":"ok"}` and `{"price":20.0,"probability_sold":0.975,"model_version":"shop_model/2"}`
+(`file:models/model.joblib` when serving the local file).
 Interactive documentation is at http://localhost:8888/docs. Stop the server with Ctrl+C.
 
 ## Run in Docker
 
-Needs Docker; no virtual environment required. The model is trained while the image is built.
+Needs Docker; no virtual environment required. The image holds the code only: the API
+loads its model when it starts, from the registry or from a file you mount. On its own,
+with no registry to reach, it stays alive but never ready (see Ready and rolling back).
+Mount the models folder and point `MODEL_URI` at the file `shop-train` saved:
 
 ```bash
 make build
-docker run -d --name shop-api -p 8888:8888 shop-model:0.4.0
+docker run -d --name shop-api -p 8888:8888 -v "$(pwd)/models:/app/models" -e MODEL_URI=models/model.joblib shop-model:0.6.0
 ```
 
 `make build` tags the image with the version from pyproject.toml. Check that it is
@@ -204,27 +310,24 @@ docker stop shop-api
 docker rm shop-api
 ```
 
-To run the published image instead of building one, replace `shop-model:0.4.0` with
-`ghcr.io/romeybajada/shop-model:0.4.0`.
+To run the published image instead of building one, replace `shop-model:0.6.0` with
+`ghcr.io/romeybajada/shop-model:0.6.0`.
 
 ### Configuration
 
 Settings are passed as environment variables, never baked into the image:
 
 ```bash
-docker run -d --name shop-api -p 8888:8888 -e LOG_LEVEL=WARNING shop-model:0.4.0
-docker run -d --name shop-api -p 8888:8888 --env-file .env shop-model:0.4.0
+docker run -d --name shop-api -p 8888:8888 -e LOG_LEVEL=WARNING shop-model:0.6.0
+docker run -d --name shop-api -p 8888:8888 --env-file .env shop-model:0.6.0
 ```
 
-To serve a model trained outside the image, mount the models folder:
-
-```bash
-docker run -d --name shop-api -p 8888:8888 -v "$(pwd)/models:/app/models" shop-model:0.4.0
-```
+`MODEL_URI` chooses the model: `models:/shop_model@champion` (the default) or a file path.
 
 ## Run with Docker Compose
 
-Starts the API together with a PostgreSQL database that stores every prediction.
+Starts the API together with a PostgreSQL database that stores every prediction, and
+MLflow, from which the API loads `shop_model@champion`.
 Needs Docker with the Compose plugin (`docker compose version`). Compose reads the
 database password from `DB_PASSWORD` in .env, so create it first (`cp env.example .env`)
 and set your own password.
@@ -236,9 +339,17 @@ make up
 docker compose ps
 ```
 
-`make up` builds the image and starts the services with `MODEL_VERSION` set from
+`make up` builds the image and starts the services with `APP_VERSION` set from
 pyproject.toml. Plain `docker compose up -d --build` also works, but the version is
-then `dev`. `db` should show as `(healthy)` and `api` as `Up`. Send a few requests:
+then `dev`. `db` should show as `(healthy)`, and `api` and `mlflow` as `Up`. Check which
+model the API loaded:
+
+```bash
+docker compose logs api | grep Serving
+```
+
+Expected: `Serving shop_model/2 (from models:/shop_model@champion), app version 0.6.0`.
+Send a few requests:
 
 ```bash
 curl -X POST localhost:8888/predict -H "Content-Type: application/json" -d '{"price": 8}'
@@ -252,7 +363,8 @@ Expected probabilities: 0.997, 0.975 and 0.747. Check that they were stored:
 docker compose exec db psql -U shop -d shop -c "SELECT * FROM predictions;"
 ```
 
-Each row holds the time, the price, the probability and the model version (`0.4.0`).
+Each row holds the time, the price, the probability and the registered model version
+that made it (`shop_model/2`). Rows from before Session 6 hold the code version instead.
 
 Useful commands:
 
@@ -266,6 +378,62 @@ Useful commands:
 
 The predictions table is created by db/init.sql, which only runs on an empty database.
 After changing init.sql, run `docker compose down -v` and start again.
+
+## Ready and rolling back
+
+### Alive and ready
+
+The API answers two different questions:
+
+| Endpoint | Question | Answers |
+|---|---|---|
+| `/health` | Is the process alive? | Always `200 {"status":"ok"}` while it runs |
+| `/ready` | Can it do useful work? | `200` once a model is loaded; `503` until then |
+
+```bash
+curl localhost:8888/health
+curl localhost:8888/ready
+```
+
+Expected:
+
+```
+{"status":"ok"}
+{"ready":true,"model_version":"shop_model/2","app_version":"0.6.0"}
+```
+
+`model_version` is the registered model being served; `app_version` is the code, from
+pyproject.toml. The two change independently.
+
+The API loads the model once, when it starts, in the background. If MLflow cannot be
+reached, `/health` still answers 200, but `/ready` and `/predict` answer 503 and the
+log repeats `No model loaded yet, retrying in 5 s`. When MLflow comes back, the API loads
+the champion and becomes ready by itself, without a restart. A platform such as
+Kubernetes restarts a service that is not alive, and sends no traffic to one that is
+alive but not ready.
+
+### Rolling back the model
+
+The API serves whichever version the `champion` alias points to, and reads it only at
+start-up. To roll back, move the alias and restart the API:
+
+```bash
+make champion V=1
+curl localhost:8888/ready
+```
+
+Expected: `{"ready":true,"model_version":"shop_model/1","app_version":"0.6.0"}`. A
+prediction for €40 now answers 0.418 instead of 0.554, and new rows in the predictions
+table say `shop_model/1`. No image is built or pulled, and the code stays at 0.6.0. To
+undo it, `make champion V=2`. Use `shop-registry show` to see which version holds which
+alias.
+
+| Problem | What you see | What to do |
+|---|---|---|
+| MLflow is down when the API starts | `/health` 200; `/ready` 503 | Start MLflow (`docker compose up -d mlflow`); the API becomes ready by itself |
+| No version holds the champion alias | The log keeps saying `No model loaded yet` | `shop-registry show`, then `make champion V=<version>` |
+| The alias moved, but nothing restarted | The API still serves the old version | Restart the API; `make champion` does both |
+| A new version gives odd probabilities | Probabilities far from the previous version's | Check the run's `vat_rate` parameter matches config.yaml: training and serving must use the same rate |
 
 ## Monitoring
 

@@ -8,14 +8,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY pyproject.toml .
 COPY src ./src
 COPY config ./config
-COPY data ./data
 RUN pip install --no-cache-dir --no-deps .
 
-# No tracking server exists while the image is built (Stage 15 removes this line).
-RUN MLFLOW_TRACKING_URI=none shop-train
+# Session 6, Stage 15: the image holds code only. The model comes from the registry when the API starts.
 
-ARG MODEL_VERSION=dev
-ENV MODEL_VERSION=${MODEL_VERSION}
+# The code's version comes from pyproject.toml through `make build`; /ready reports it.
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
 
 EXPOSE 8888
 CMD ["uvicorn", "shop_model.api:app", "--host", "0.0.0.0", "--port", "8888"]

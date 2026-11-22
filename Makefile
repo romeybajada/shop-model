@@ -10,7 +10,7 @@ SOURCE ?=
 LABELS := $(if $(SOURCE),--label org.opencontainers.image.source=$(SOURCE))
 GATE_SPLIT ?= holdout
 
-.PHONY: install lint test validate gate build up version ci publish train register
+.PHONY: install lint test validate gate build up version ci publish train register champion
 
 install:
 	python3 -m pip install -r requirements.txt
@@ -34,11 +34,16 @@ train:
 register: train
 	shop-registry register
 
+# Rollback (or promotion): point champion at version V, then restart the API so it loads it.
+champion:
+	shop-registry alias champion $(V)
+	docker compose restart api
+
 build:
-	docker build --build-arg MODEL_VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):$(VERSION)-$(GIT_SHA) $(LABELS) .
+	docker build --build-arg APP_VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):$(VERSION)-$(GIT_SHA) $(LABELS) .
 
 up:
-	MODEL_VERSION=$(VERSION) docker compose up -d --build
+	APP_VERSION=$(VERSION) docker compose up -d --build
 version:
 	@echo $(VERSION)
 # The whole pipeline, in order. make stops at the first command that exits non-zero.
