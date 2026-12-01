@@ -501,3 +501,35 @@ git push origin kg-v1.1
 ```
 
 A tag is never reused.
+
+## The knowledge graph
+
+From Stage 17 the release in `kg/` and the listings are built into an RDF graph, the store
+`kg/build/shop.nt`, and the staff questions are answered from it in SPARQL. The store is
+derived, so it is not committed (`kg/build/` is in `.gitignore`); it is rebuilt from `kg/`
+and `data/`.
+
+```bash
+make kg-clean                # empty the store
+make kg-load                 # build it; a second load changes nothing
+make kg-count                # triples, instances per class, the release and the sha256
+make kg-ask                  # the questions in SPARQL, scored
+make kg-check                # what make ci runs: build from nothing, load twice, answer every question
+```
+
+Every resource is named by an IRI minted from its key, so the same files always give the
+same store and the same sha256. `make kg-release` runs `kg-check` and records the first 16
+characters of that sha256 in the tag (`git tag -n`).
+
+### Going back to a release
+
+Restore the files of an earlier release and rebuild from nothing:
+
+```bash
+git checkout kg-v1.0 -- kg/
+make kg-check
+```
+
+If the sha256 it prints matches the one in the tag's message, the store is exactly the one
+that was released. Commit the restored files to withdraw the later release (or `git revert`
+the commits that changed `kg/`).
