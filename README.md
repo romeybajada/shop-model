@@ -467,3 +467,37 @@ python3 monitoring/traffic.py --field price --mean 35 --sd 12 --duration 300
 ```
 
 The input panels shift while request rate and latency stay the same.
+
+## The knowledge layer
+
+What the listings never say about a product (its categories, material and range, what it
+goes with, the words staff use for it) lives in `kg/`, written against the schema in
+`kg/schema.yaml`. The decision to add this layer is recorded in
+`docs/adr/0001-knowledge-layer.md`.
+
+```bash
+make profile                 # listings against the catalogue
+make ask                     # the staff questions, keyword-based vs knowledge-based, scored
+make ask ROUTE=keyword SHOW=--show
+make sales BY=range          # sell-through by department, material or range
+make kg-version              # the version of the knowledge
+```
+
+### Changing and releasing the knowledge
+
+A change to `kg/` is reviewed like a change to the code: make it on a branch and open a
+pull request into `main`. The `ci` check runs `make test`, which checks that every file
+conforms to the schema, that neither hierarchy has a cycle, and that every competency
+question in `kg/questions.yaml` still gives its expected answer. The branch rule blocks
+the merge until it passes.
+
+The knowledge has its own version, the `version` line of `kg/schema.yaml`, separate from
+the code's version in `pyproject.toml`. To release a change, raise it (1.1 for knowledge
+added or corrected, 2.0 for a schema change that files or queries depend on), merge, then:
+
+```bash
+make kg-release              # runs the tests, refuses uncommitted changes, tags kg-v<version>
+git push origin kg-v1.1
+```
+
+A tag is never reused.
