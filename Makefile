@@ -11,7 +11,7 @@ LABELS := $(if $(SOURCE),--label org.opencontainers.image.source=$(SOURCE))
 GATE_SPLIT ?= holdout
 
 .PHONY: install lint test validate gate build up version ci publish train register champion ask profile sales kg-version kg-release \
-	kg-load kg-count kg-ask kg-clean kg-check
+	kg-load kg-count kg-ask kg-clean kg-check kg-try kg-infer kg-validate
 
 install:
 	python3 -m pip install -r requirements.txt
@@ -48,7 +48,7 @@ up:
 version:
 	@echo $(VERSION)
 # The whole pipeline, in order. make stops at the first command that exits non-zero.
-ci: lint test validate gate kg-check build
+ci: lint test validate gate kg-check kg-validate build
 
 publish:
 	docker push $(IMAGE):$(VERSION)
@@ -102,3 +102,17 @@ kg-clean:
 # answered from the store as written. It leaves that store in kg/build/shop.nt, the artefact that was checked.
 kg-check:
 	shop-kg check
+
+# Session 8, Stage 18: data the shop did not write. None of the three changes kg/ or the store.
+# kg-try adds a batch in memory and answers the questions; kg-infer counts what a reasoner adds with kg/ontology.ttl;
+# kg-validate checks every resource against kg/shapes.ttl, and is part of make ci.
+BATCH ?=
+
+kg-try:
+	shop-intake try --batch $(BATCH)
+
+kg-infer:
+	shop-intake infer $(if $(BATCH),--batch $(BATCH))
+
+kg-validate:
+	shop-intake validate $(if $(BATCH),--batch $(BATCH))

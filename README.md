@@ -533,3 +533,31 @@ make kg-check
 If the sha256 it prints matches the one in the tag's message, the store is exactly the one
 that was released. Commit the restored files to withdraw the later release (or `git revert`
 the commits that changed `kg/`).
+
+## The ontology and the shapes
+
+From Stage 18 the schema of `kg/schema.yaml` is also written in two standard files, kept
+separate because they do different jobs:
+
+- `kg/ontology.ttl` (RDFS and OWL) says what the words mean: the classes, which class is a
+  kind of another, and what each property connects. A reasoner uses it to add statements
+  (for example, `goesWith` holds both ways). It never rejects data: in an open world a
+  missing name is unknown, not wrong.
+- `kg/shapes.ttl` (SHACL) says what the data must look like: one key in the shop's form, a
+  name that is not empty, exactly one range, a price above zero. A validator checks every
+  resource against it and names each one that fails. `make ci` runs it on `kg/`.
+
+### Checking a batch
+
+A supplier's file goes in `incoming/`. Check it before anything in `kg/` changes; none of
+these commands writes to `kg/` or the store:
+
+```bash
+make kg-validate BATCH=incoming/harbour-cookware.csv   # which product fails which condition
+make kg-try BATCH=incoming/harbour-cookware.csv        # which staff answers the batch would change
+make kg-infer BATCH=incoming/harbour-cookware.csv      # what a reasoner adds
+```
+
+A batch that conforms is not necessarily right: the shapes check form, so a product the shop
+already sells under another key, or a real but wrong category, passes. Those are decided by
+a person.
