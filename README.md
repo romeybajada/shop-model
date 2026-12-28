@@ -523,16 +523,14 @@ characters of that sha256 in the tag (`git tag -n`).
 
 ### Going back to a release
 
-Restore the files of an earlier release and rebuild from nothing:
+Restore the files of an earlier release and rebuild from nothing. From Stage 19 use
+`git restore --source`, not `git checkout`: it also removes files the earlier release did not
+have, such as `kg/sources.csv`. See [Accepting a batch](#accepting-a-batch) for the full
+procedure, on a temporary branch.
 
-```bash
-git checkout kg-v1.0 -- kg/
-make kg-check
-```
-
-If the sha256 it prints matches the one in the tag's message, the store is exactly the one
-that was released. Commit the restored files to withdraw the later release (or `git revert`
-the commits that changed `kg/`).
+If the sha256 `make kg-check` prints matches the one in the tag's message, the store is
+exactly the one that was released. To withdraw a later release, commit the restored files
+through a pull request (or `git revert` the commits that changed `kg/`).
 
 ## The ontology and the shapes
 
@@ -561,3 +559,52 @@ make kg-infer BATCH=incoming/harbour-cookware.csv      # what a reasoner adds
 A batch that conforms is not necessarily right: the shapes check form, so a product the shop
 already sells under another key, or a real but wrong category, passes. Those are decided by
 a person.
+
+## Accepting a batch
+
+From Stage 19 a supplier's batch becomes part of the knowledge only through reviewed files.
+Three decide what is accepted, and each line in them has an author and a reviewer:
+
+- `kg/supplier_map.csv`: for every key a supplier uses, which product of the shop it is.
+  `add` adds it (under the same key or a new one, e.g. `HC_0518` becomes
+  `stainless-saucepan-18`); `same` records it as a source of a product the shop already
+  sells, so nothing is added.
+- `incoming/<batch>.corrections.csv`: the fields a person corrected, each with a reason and
+  who reviewed it (the jam pan's missing name, the tray moved to serveware).
+- `kg/shapes.ttl`: what the result must look like. Nothing is written unless it conforms.
+
+A batch must also be listed in `kg/suppliers.yaml`, with its supplier and the date it was
+received.
+
+```bash
+make kg-plan BATCH=incoming/harbour-cookware.csv     # row by row: add or same, and what was corrected
+make kg-accept BATCH=incoming/harbour-cookware.csv   # write to kg/ if the result conforms; safe to run again
+make kg-load && make kg-source                       # where each product came from, and under which key
+make kg-propose BATCH=incoming/harbour-cookware.csv  # a language model's proposals, for a person to review
+```
+
+The model only proposes: its output goes to an ignored working file, and `make ci` never
+calls it. What is accepted is what a person wrote in the corrections file.
+
+### Releasing and publishing
+
+Raise the version in `kg/schema.yaml` and merge through a pull request. The run on `main`
+creates the tag `kg-vX.Y` with the fingerprint of the store it checked, and attaches the
+store to a GitHub release; nobody tags by hand. `make kg-publish` loads the checked store into
+GraphDB, in a named graph for that release (`docker compose up -d graphdb` first, with
+`GRAPHDB_LICENSE` set in `.env`). GraphDB holds a copy for answering queries: a change made
+there is lost at the next publish. The knowledge is changed in `kg/` only.
+
+### Going back to a release
+
+On a clean working tree, restore an earlier release on a temporary branch, check its
+fingerprint against the tag, and return:
+
+```bash
+git switch -c verify-kg-rollback
+git restore --source kg-v1.0 -- kg/
+make kg-check                  # release 1.0, sha256 ea33e49e25b7c6a5, as in: git tag -n1 kg-v1.0
+git restore --source HEAD -- kg/
+make kg-check                  # back to the current release
+git switch main
+```
