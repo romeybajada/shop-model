@@ -49,7 +49,7 @@ up:
 version:
 	@echo $(VERSION)
 # The whole pipeline, in order. make stops at the first command that exits non-zero.
-ci: lint test validate gate kg-check kg-validate build
+ci: lint test validate gate kg-check kg-validate retrieval-index build
 
 publish:
 	docker push $(IMAGE):$(VERSION)
@@ -139,3 +139,18 @@ kg-propose:
 # Load the checked store into GraphDB, in a named graph for the release. Needs GraphDB; make ci never runs it.
 kg-publish: kg-check
 	shop-supply publish
+
+# Session 9, Stage 20: rebuild the document snapshot from the checked graph.
+.PHONY: retrieval-index retrieve retrieval-eval
+Q ?= How do I clean the walnut serving board?
+K ?= 3
+SUITE ?= main
+NEURAL ?= 0
+export Q R K SUITE
+R ?= vector
+retrieval-index: kg-check kg-validate
+	shop-retrieve index
+retrieve:
+	shop-retrieve search --query "$$Q" --route "$$R" --k "$$K"
+retrieval-eval:
+	shop-retrieve eval --k "$$K" --suite "$$SUITE" $(if $(filter 1,$(NEURAL)),--neural)
