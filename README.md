@@ -628,3 +628,62 @@ make ci
 The reference graph remains release 1.1, with 4,405 triples and fingerprint prefix `68a6dcc532def77d`. The index snapshot contains 24 fictional passages from `retrieval/documents.yaml` (corpus 1.0), graph and corpus fingerprints and the index specification. Both text routes fit their vectors in memory. `R=dense` is eight-dimensional LSA, not a neural embedding model. Evaluation uses the same fixed labels for all routes; do not modify either fixture to improve a result. The Stage 20 default is `vector`; after Stage 21 the same evaluation commands report six routes. No retrieval score threshold is imposed by CI. The generated index is ignored by git.
 
 Optional: with the local Ollama endpoint configured and running, `ollama pull nomic-embed-text`, then `make retrieval-eval NEURAL=1`. `NEURAL=0` or omission does not call Ollama. This route is not required by CI. Record the model digest and the results separately from LSA.
+
+## Session 9, Stage 21: graph-driven evidence
+
+Start from completed Stage 20. Add `retrieval/aliases.yaml`, `src/shop_model/graph_retrieval.py`, `src/shop_model/retrieval_api.py`, `tests/test_graph_retrieval.py` and `docs/adr/0002-retrieval-evidence.md`; update `Makefile`, `pyproject.toml` and the README. Keep the corpus, question sets and graph unchanged. The index target now validates reviewed aliases as well as document metadata. The alias dictionary is constructed at runtime and its fingerprint is returned separately.
+
+```bash
+make install
+make retrieval-index
+make retrieve R=direct Q='How do I clean the walnut serving board?'
+make retrieve R=graph Q='How do I clean the walnut serving board?'
+make retrieve R=hybrid Q='How do I request a return?'
+make -s retrieval-eval K=3 > /tmp/s09-stage21-main.json
+make -s retrieval-eval K=3 SUITE=challenge > /tmp/s09-stage21-challenge.json
+make retrieval-verify S=product/walnut-serving-board P=madeOf O=material/wood
+pytest -q tests/test_retrieval.py tests/test_graph_retrieval.py
+```
+
+The graph route returns `care-board` and `care-wood` with zero and two RDF edges respectively. The hybrid defaults to graph results if there are any, otherwise TF-IDF fallback. Compound recognised intents, ambiguous linking and multiple product anchors are not handled by the graph templates. The structured verifier uses the current checked snapshot and five supported predicates, not arbitrary prose.
+
+For the stale-index exercise, use a temporary branch from a clean working tree. Change one sentence of the returns policy without rebuilding, run `make retrieve Q='How do I request a return?'`, observe the refusal, rebuild and repeat. Restore the original document before returning to the stage branch. A change to a source file under `kg/` becomes visible to retrieval only after rebuilding the graph. Do not reuse a knowledge release tag.
+
+Start the local evidence service only after building the index:
+
+```bash
+make retrieval-serve
+# another terminal on the VM
+curl -s http://127.0.0.1:8890/ready
+curl -s http://127.0.0.1:8890/retrieve -H 'Content-Type: application/json' \
+  -d '{"query":"How do I clean the walnut serving board?","route":"hybrid","k":3}'
+curl -s http://127.0.0.1:8890/verify -H 'Content-Type: application/json' \
+  -d '{"subject":"product/walnut-serving-board","predicate":"madeOf","object":"material/wood"}'
+```
+
+Stop with Ctrl-C. The API listens on loopback, not in the model container. It returns 503 for missing/stale/invalid inputs and 422 for unsupported routes or predicates when the index is ready. It is not a production chatbot. Complete Section 9.2, both evaluations, the verifier and the service exercise, then `make ci` and merge via a reviewed pull request. Read ADR 0002 and retain results for the live session.
+
+### Results and limitations (Session 9)
+
+Run on macOS with the pinned requirements: graph 1.1 `68a6dcc532def77d`, corpus 1.0 `ca422f32`, aliases `4db1702c`, index snapshot `c9abd497` (two builds, same checksum). k = 3. The numbers match the reference tables.
+
+| Route | Main R@3 | Main MRR | Challenge R@3 | Challenge MRR | Empty on unanswerable (main / challenge) |
+|---|---|---|---|---|---|
+| vector (TF-IDF) | 0.567 | 0.467 | 0.583 | 0.500 | 1/1 / 0/2 |
+| dense (LSA, 8 dims) | 0.567 | 0.467 | 0.292 | 0.278 | 1/1 / 0/2 |
+| typed | 0.633 | 0.556 | 0.792 | 0.639 | 1/1 / 0/2 |
+| direct | 0.133 | 0.200 | 0.000 | 0.000 | 1/1 / 2/2 |
+| graph | 0.867 | 0.867 | 0.333 | 0.333 | 1/1 / 2/2 |
+| hybrid | 1.000 | 1.000 | 0.917 | 0.833 | 1/1 / 0/2 |
+
+**What the graph contributes.** direct → graph keeps the linking and intent logic and adds only relationship expansion: main R@3 goes from 0.133 to 0.867. Expansion fixed q02 (oak bookends → oak → wood → `care-wood`) and q04 (HC_0518 → stainless saucepan → stainless steel → `care-steel`), where all three text routes scored 0. The relevant passages share no words with the questions: the timber note never says "oak", and no passage mentions the supplier key, which only the Stage 19 supplier map connects to the saucepan.
+
+**A retrieval failure.** c01 "Can the walnut serving board go in the dishwasher?": the graph route returns nothing, while TF-IDF finds `care-wood`. "Dishwasher" is not one of the recognised care words, so the router classed the question as text and the graph route had no pattern to follow, although the product was linked correctly. TF-IDF found `care-wood` only because that passage happens to contain the rare word "dishwasher"; asked "How do I clean the walnut serving board?" (q01), it misses the same passage. The fix is better query understanding, not a bigger graph.
+
+**An unknown claim.** `product/bamboo-serving-tray madeOf material/wood` → unknown. The graph does not record the tray as made of wood, but no rule says a product has exactly one material, so a missing `madeOf` fact is unknown under the open-world reading, not false. Only `inRange`, with its exactly-one-range policy, can be contradicted. Because Session 7 placed bamboo under plant fibre, the care route for the tray stops at `care-bamboo` and never reaches `care-wood`; had bamboo been put under wood, both notes would be retrieved through a valid path, and the path would not show that the modelling was wrong.
+
+**Index and knowledge in step.** Editing `policy-returns` without a rebuild stops retrieval with `Stale index` (HTTP 503 from the service). Rebuilding changes the corpus fingerprint (`ca422f32` → `2ea01edb`) but not the graph fingerprint. Linking `care-wood` to `material/nonexistent` stops the build. Both checks test form, not meaning: a care note linked to the wrong material that does exist (a ceramic note on `material/glass`) passes the build and the fingerprint check, and only a reviewer would catch it. A rollback must restore the graph, the corpus, the aliases and the index specification as one compatible set: going back to `kg-v1.0` alone would fail the build, because documents such as `supplier-harbour` link to entities first introduced in 1.1.
+
+**Limitations.** Hybrid's perfect main-fixture score comes from 15 questions whose aliases, links and intent patterns were written for the same small domain; on the challenge set the graph route falls to R@3 0.333 because its intent words are a fixed list. An empty result is not evidence of abstention: the graph route is empty on both unanswerable challenge questions but also on answerable ones (c01, c02), so its 2/2 does not mean it knows when to say nothing.
+
+**Environment note.** On macOS, GNU Make 3.81 treats `export R` as setting `R` to empty, which disabled `R ?= hybrid`. The default is now set before the export. Make 4.x on the VM and in CI never showed the problem.
